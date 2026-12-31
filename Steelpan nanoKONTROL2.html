@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Steelpan nanoKONTROL2</title>
+<meta name="claude:search" content="Un steelpan virtuel jouable à la souris, au toucher et au clavier, prévu aussi pour le contrôleur MIDI nanoKONTROL2. Tambour métallique vu de dessus, réglages de son, gammes, octaves et roulement.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#d9f0ec;--ink:#073b42;--hot:#e8336d;--sun:#ffb21c;--panel:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#062a30;--ink:#e4f6f2;--panel:#0d3d45}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#062a30;--ink:#e4f6f2;--panel:#0d3d45}
+:root{padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px 'Bricolage Grotesque',system-ui,sans-serif;padding:20px}
+main{max-width:1000px;margin:auto;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+h1{margin:0 0 4px;font-size:2rem}
+button,select{font:inherit;padding:8px 14px;border:2px solid var(--ink);border-radius:20px;background:var(--panel);color:var(--ink);cursor:pointer}
+button.on{background:var(--sun);color:#073b42}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+svg{width:100%;touch-action:none;user-select:none}
+.dent{fill:url(#d);stroke:#39474c;stroke-width:3;cursor:pointer}
+.dent.hit{fill:var(--sun)}
+.dent:focus-visible{stroke:var(--hot);stroke-width:6}
+svg text{fill:#102b30;text-anchor:middle;dominant-baseline:central;font-weight:700;pointer-events:none}
+.pads{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin:12px 0}
+.pads button{padding:8px 0;border-radius:6px;font-size:12px;touch-action:none}
+.pads button.on{background:var(--hot);color:#fff}
+.ctl{display:grid;grid-template-columns:8.5em 1fr;gap:5px 8px;align-items:center}
+input{width:100%;accent-color:var(--hot)}
+h2{font-size:1rem;margin:14px 0 6px}
+</style>
+</head>
+<body>
+<main>
+<section>
+<h1>Steelpan</h1>
+<div id="status" role="status">Activez le MIDI, ou jouez à la souris et au clavier.</div>
+<div class="bar">
+<button id="midi">Activer le MIDI</button>
+<select id="scale" aria-label="Gamme"></select>
+<button id="roll">Roulement</button>
+<button id="oct">Octave 0</button>
+</div>
+<svg id="pan" viewBox="-250 -250 500 500" aria-label="Steelpan">
+<defs>
+<radialGradient id="p"><stop offset="0" stop-color="#eef4f5"/><stop offset=".65" stop-color="#93a6ac"/><stop offset="1" stop-color="#4d6168"/></radialGradient>
+<radialGradient id="d" cx=".35" cy=".3"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#8b9ea5"/></radialGradient>
+</defs>
+<circle r="246" fill="#33444a"/><circle r="232" fill="url(#p)"/>
+</svg>
+</section>
+<section>
+<h2>Boutons S, M et R</h2>
+<div class="pads" id="pads"></div>
+<h2>Faders</h2><div class="ctl" id="faders"></div>
+<h2>Potentiomètres</h2><div class="ctl" id="knobs"></div>
+<p>Cycle : roulement. Stop : étouffer. Track ◀▶ : gamme. Marker ◀▶ : octave.<br>Clavier : les trois rangées de lettres.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const NOMS=['Do','Do♯','Ré','Ré♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
+const GAMMES={'Majeure':[0,2,4,5,7,9,11],'Pentatonique':[0,2,4,7,9],'Mineure':[0,2,3,5,7,8,10],'Calypso (mixolydien)':[0,2,4,5,7,9,10],'Chromatique':[0,1,2,3,4,5,6,7,8,9,10,11]};
+// [nom, valeur initiale 0..127]
+const F=[['Volume',95],['Résonance',70],['Éclat',75],['Ondulation',40],['Frappe',45],['Réverbération',45],['Écho',20],['Vitesse roulement',70]];
+const K=[['Brillance',100],['Largeur stéréo',80],['Temps d’écho',50],['Répétitions',45],['Courbure',40],['Accord',64]];
+const v={f:F.map(x=>x[1]),k:K.map(x=>x[1])};
+let ac,master,filtre,rev,echo,delai,retour,bruit,octave=0,roulement=false;
+const voix=new Set(),tenues=new Map(),dents=[],pads=[];
+
+function audio(){
+  if(ac){ac.resume();return}
+  ac=new AudioContext();
+  master=ac.createGain();filtre=ac.createBiquadFilter();
+  const comp=ac.createDynamicsCompressor();
+  filtre.connect(master).connect(comp).connect(ac.destination);
+  const ir=ac.createBuffer(2,ac.sampleRate*2.5,ac.sampleRate);
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length)**3}
+  const conv=ac.createConvolver();conv.buffer=ir;
+  rev=ac.createGain();rev.connect(conv).connect(master);
+  echo=ac.createGain();delai=ac.createDelay(1);retour=ac.createGain();
+  echo.connect(delai).connect(retour).connect(delai);delai.connect(master);
+  bruit=ac.createBuffer(1,ac.sampleRate*.04,ac.sampleRate);
+  const b=bruit.getChannelData(0);for(let i=0;i<b.length;i++)b[i]=(Math.random()*2-1)*(1-i/b.length);
+  appliquer();
+}
+function appliquer(){
+  if(!ac)return;
+  const t=ac.currentTime,set=(p,x)=>p.setTargetAtTime(x,t,.02);
+  set(master.gain,v.f[0]/127);set(rev.gain,v.f[5]/127*.8);set(echo.gain,v.f[6]/127*.7);
+  set(filtre.frequency,500*30**(v.k[0]/127));
+  set(delai.delayTime,.08+v.k[2]/127*.6);set(retour.gain,v.k[3]/127*.75);
+}
+function jouer(midi,force=1){
+  audio();
+  const t=ac.currentTime,f=440*2**((midi-69)/12+(v.k[5]-64)/63/12);
+  const duree=.3+v.f[1]/127*2.7,eclat=v.f[2]/127,ond=v.f[3]/127*14,courbe=v.k[4]/127*60;
+  const sortie=ac.createGain(),pan=ac.createStereoPanner();
+  pan.pan.value=Math.sin((midi%12)*Math.PI*7/6)*v.k[1]/127;
+  sortie.connect(pan);pan.connect(filtre);pan.connect(rev);pan.connect(echo);
+  const oscs=[];
+  // partiels : fondamentale, octave, douzième (accordage d'un vrai pan)
+  [[1,.38,0,1,0],[1,.16,0,.8,ond],[2,.3*eclat,.035,.65,ond/2],[3,.14*eclat,.02,.4,-ond/2],[4.16,.07*eclat,0,.12,0]].forEach(([r,a,monte,d,cents])=>{
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.frequency.value=f*r;
+    o.detune.setValueAtTime(cents+courbe,t);o.detune.setTargetAtTime(cents,t,.025);
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(a*force,t+.004+monte);
+    g.gain.exponentialRampToValueAtTime(.0001,t+.05+duree*d);
+    o.connect(g).connect(sortie);o.start(t);o.stop(t+duree+.1);oscs.push(o);
+  });
+  const n=ac.createBufferSource(),bp=ac.createBiquadFilter(),ng=ac.createGain();
+  n.buffer=bruit;bp.type='bandpass';bp.frequency.value=f*5;ng.gain.value=v.f[4]/127*.5*force;
+  n.connect(bp).connect(ng).connect(sortie);n.start(t);
+  voix.add(sortie);oscs[0].onended=()=>{voix.delete(sortie);pan.disconnect()};
+  if(voix.size>32){const vieux=voix.values().next().value;vieux.gain.setTargetAtTime(0,t,.01);voix.delete(vieux)}
+  const d=dents[((midi-60)%24+24)%24];
+  d.classList.add('hit');setTimeout(()=>d.classList.remove('hit'),140);
+}
+function note(i){const g=GAMMES[$('scale').value];return 60+octave*12+12*Math.floor(i/g.length)+g[i%g.length]}
+function appuyer(cle,midi,pad){
+  if(tenues.has(cle))return;
+  jouer(midi);
+  const tenue={pad};tenues.set(cle,tenue);pad?.classList.add('on');
+  const boucle=()=>{tenue.timer=setTimeout(()=>{if(roulement)jouer(midi,.6);boucle()},1000/(6+v.f[7]/127*14))};
+  boucle();
+}
+function lacher(cle){const t=tenues.get(cle);if(!t)return;clearTimeout(t.timer);t.pad?.classList.remove('on');tenues.delete(cle)}
+function etouffer(){[...tenues.keys()].forEach(lacher);voix.forEach(g=>g.gain.setTargetAtTime(0,ac.currentTime,.03))}
+
+// dessin du pan : cycle des quintes, grave à l'extérieur
+const NS='http://www.w3.org/2000/svg';
+[0,7,2,9,4,11,6,1,8,3,10,5].forEach((n,pos)=>{
+  [0,1].forEach(o=>{
+    const a=pos/12*2*Math.PI-Math.PI/2,R=o?108:184,x=Math.cos(a)*R,y=Math.sin(a)*R,idx=o*12+n;
+    const c=document.createElementNS(NS,'ellipse');
+    Object.entries({class:'dent',cx:x,cy:y,rx:o?26:42,ry:o?26:40,tabindex:0,role:'button','aria-label':NOMS[n]+(4+o)}).forEach(([k,val])=>c.setAttribute(k,val));
+    const tx=document.createElementNS(NS,'text');tx.setAttribute('x',x);tx.setAttribute('y',y);tx.textContent=NOMS[n];
+    c.onpointerdown=e=>{e.preventDefault();c.releasePointerCapture(e.pointerId);appuyer('p'+e.pointerId,60+octave*12+idx)};
+    c.onkeydown=e=>{if((e.key==='Enter'||e.key===' ')&&!e.repeat){e.preventDefault();jouer(60+octave*12+idx)}};
+    $('pan').append(c,tx);dents[idx]=c;
+  });
+});
+addEventListener('pointerup',e=>lacher('p'+e.pointerId));
+addEventListener('pointercancel',e=>lacher('p'+e.pointerId));
+addEventListener('blur',()=>[...tenues.keys()].forEach(lacher));
+
+// pads : rangée S (aigu), M, R (grave)
+[['S',16],['M',8],['R',0]].forEach(([r,base])=>{
+  for(let c=0;c<8;c++){
+    const i=base+c,b=document.createElement('button');
+    b.onpointerdown=e=>{b.releasePointerCapture(e.pointerId);appuyer('p'+e.pointerId,note(i),b)};
+    b.dataset.r=r+(c+1);$('pads').append(b);pads[i]=b;
+  }
+});
+function etiquettes(){pads.forEach((b,i)=>{b.textContent=NOMS[note(i)%12];b.title=b.dataset.r})}
+const curseurs={f:[],k:[]};
+[['faders','f',F],['knobs','k',K]].forEach(([id,t,liste])=>liste.forEach(([nom],i)=>{
+  const l=document.createElement('label'),s=document.createElement('input');
+  l.textContent=nom;s.type='range';s.max=127;s.value=v[t][i];s.id=t+i;l.htmlFor=s.id;
+  s.oninput=()=>{v[t][i]=+s.value;appliquer()};
+  $(id).append(l,s);curseurs[t][i]=s;
+}));
+Object.keys(GAMMES).forEach(n=>$('scale').add(new Option(n)));
+function gamme(d){const s=$('scale');s.selectedIndex=(s.selectedIndex+d+s.length)%s.length;etiquettes()}
+function changerOctave(d){octave=Math.max(-2,Math.min(1,octave+d));$('oct').textContent='Octave '+(octave>0?'+':'')+octave;etiquettes()}
+function basculer(){roulement=!roulement;$('roll').classList.toggle('on',roulement)}
+$('scale').onchange=()=>{etiquettes();$('scale').blur()};
+$('roll').onclick=basculer;
+$('oct').onclick=()=>changerOctave(octave===1?-3:1);
+etiquettes();
+
+const CLAVIER=['KeyZ','KeyX','KeyC','KeyV','KeyB','KeyN','KeyM','Comma','KeyA','KeyS','KeyD','KeyF','KeyG','KeyH','KeyJ','KeyK','KeyQ','KeyW','KeyE','KeyR','KeyT','KeyY','KeyU','KeyI'];
+addEventListener('keydown',e=>{const i=CLAVIER.indexOf(e.code);if(i<0||e.repeat||e.ctrlKey||e.metaKey)return;e.preventDefault();appuyer(e.code,note(i),pads[i])});
+addEventListener('keyup',e=>lacher(e.code));
+
+// nanoKONTROL2, mode CC d'usine
+function recevoir({data:[st,cc,val]}){
+  if((st&0xf0)!==0xb0)return;
+  if(cc<8){curseurs.f[cc].value=v.f[cc]=val;appliquer()}
+  else if(cc>=16&&cc<22){curseurs.k[cc-16].value=v.k[cc-16]=val;appliquer()}
+  else{
+    let i=-1;
+    if(cc>=32&&cc<40)i=16+cc-32;else if(cc>=48&&cc<56)i=8+cc-48;else if(cc>=64&&cc<72)i=cc-64;
+    if(i>=0){val?appuyer('m'+cc,note(i),pads[i]):lacher('m'+cc)}
+    else if(val){
+      if(cc===46)basculer();if(cc===42)etouffer();
+      if(cc===58)gamme(-1);if(cc===59)gamme(1);
+      if(cc===61)changerOctave(-1);if(cc===62)changerOctave(1);
+    }
+  }
+}
+$('midi').onclick=async()=>{
+  audio();
+  if(!navigator.requestMIDIAccess){$('status').textContent='Ce navigateur n’a pas le MIDI. Ouvrez ce fichier dans Chrome ou Edge.';return}
+  try{
+    const acces=await navigator.requestMIDIAccess();
+    const brancher=()=>{
+      const entrees=[...acces.inputs.values()].filter(x=>x.state==='connected');
+      entrees.forEach(x=>x.onmidimessage=recevoir);
+      $('status').textContent=entrees.length?'MIDI connecté : '+entrees.map(x=>x.name).join(', '):'Aucun appareil MIDI. Branchez le nanoKONTROL2.';
+    };
+    acces.onstatechange=brancher;brancher();
+  }catch{$('status').textContent='MIDI indisponible ici. Pour le nanoKONTROL2, ouvrez le fichier HTML téléchargé dans Chrome ou Edge.'}
+};
+</script>
+</body>
+</html>

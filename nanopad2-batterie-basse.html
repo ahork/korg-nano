@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>nanoPAD2 batterie et basse</title>
+<style>
+:root{color-scheme:light dark;--bg:#dfe3e8;--fg:#17202b;--pad:#f7f8fa;--hit:#ff5a36;--xy:#1f3fa8}
+@media(prefers-color-scheme:dark){:root{--bg:#1b2029;--fg:#eef1f5;--pad:#2b3340;--xy:#3457d5}}
+body{margin:0;padding:20px;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+main{max-width:1000px;margin:auto}h1{font-size:28px;margin:0 0 6px}
+button,select{font:inherit;padding:8px 12px;border:1px solid var(--fg);border-radius:6px;background:var(--pad);color:var(--fg);cursor:pointer}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+#play{display:flex;flex-wrap:wrap;gap:16px}
+#pads{flex:2 1 460px;display:grid;grid-template-columns:repeat(8,1fr);gap:6px}
+#pads button{aspect-ratio:1/1.3;padding:2px;font-size:12px;touch-action:none}
+#pads button.on{background:var(--hit);color:#000}#pads button.sel{outline:3px dashed var(--hit)}
+#xy{flex:1 1 260px;height:260px;background:var(--xy);border-radius:10px;position:relative;overflow:hidden;touch-action:none;cursor:crosshair}
+#dot{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;background:#fff;opacity:.35;left:50%;top:50%}
+#xy.on #dot{opacity:1;background:var(--hit)}
+#note{position:absolute;left:12px;top:8px;color:#fff;font-size:32px;font-weight:700}
+input[type=range]{vertical-align:middle}
+</style></head><body><main>
+<h1>nanoPAD2, batterie et basse</h1>
+<div id="status">Cliquez sur « Démarrer » puis autorisez le MIDI.</div>
+<div class="bar">
+<button id="start">Démarrer</button>
+<label>Volume batterie <input type="range" id="vd" min="0" max="1" step=".01" value=".8"></label>
+<label>Volume basse <input type="range" id="vb" min="0" max="1" step=".01" value=".6"></label>
+</div>
+<div id="play"><div id="pads"></div><div id="xy"><div id="note"></div><div id="dot"></div></div></div>
+<div class="bar">
+<button id="lp">Réassigner un pad</button><button id="lx">Apprendre X</button><button id="ly">Apprendre Y</button><button id="lt">Apprendre toucher</button>
+<label>Onde <select id="wave"><option value="sawtooth">dent de scie</option><option value="square">carrée</option><option value="triangle">ronde</option></select></label>
+</div>
+<p>Sur la surface : de gauche à droite la note (pentatonique de la mineur), de bas en haut l’ouverture du filtre.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let ac,drum,bass,noise,voice,learn=null,sel=null,x=.5,y=.5,hasTouch=false,timer;
+const cc={x:1,y:2,t:16};
+function init(){
+ if(ac){ac.resume();return}
+ ac=new AudioContext({latencyHint:'interactive'});
+ const comp=ac.createDynamicsCompressor();comp.connect(ac.destination);
+ drum=ac.createGain();bass=ac.createGain();drum.connect(comp);bass.connect(comp);
+ drum.gain.value=$('vd').value;bass.gain.value=$('vb').value;
+ noise=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+ const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+}
+function env(v,dur,t){const g=ac.createGain();g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);g.connect(drum);return g}
+function tone(f,end,dur,v,type='sine',t=ac.currentTime){const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+dur);o.connect(env(v,dur,t));o.start(t);o.stop(t+dur)}
+function hiss(f,type,dur,v,t=ac.currentTime){const s=ac.createBufferSource(),q=ac.createBiquadFilter();s.buffer=noise;q.type=type;q.frequency.value=f;s.connect(q).connect(env(v,dur,t));s.start(t,Math.random());s.stop(t+dur)}
+const kit={
+36:['Kick',v=>tone(150,45,.45,v*1.4)],
+37:['Rim',v=>tone(1700,900,.04,v,'square')],
+38:['Caisse',v=>{tone(200,120,.12,v,'triangle');hiss(1500,'highpass',.2,v)}],
+39:['Clap',v=>[0,.012,.025].forEach(d=>hiss(1200,'bandpass',.12,v*1.5,ac.currentTime+d))],
+40:['Caisse 2',v=>{tone(260,170,.08,v,'triangle');hiss(2500,'highpass',.12,v)}],
+41:['Tom grave',v=>tone(130,70,.35,v)],
+42:['Charley',v=>hiss(8000,'highpass',.05,v*.7)],
+43:['Tom basse',v=>tone(100,55,.45,v)],
+44:['Charley pied',v=>hiss(6000,'highpass',.09,v*.6)],
+45:['Cloche',v=>{tone(560,550,.25,v*.35,'square');tone(845,830,.25,v*.35,'square')}],
+46:['Charley ouvert',v=>hiss(7000,'highpass',.4,v*.6)],
+47:['Shaker',v=>hiss(5000,'bandpass',.1,v)],
+48:['Tom médium',v=>tone(190,110,.3,v)],
+49:['Crash',v=>hiss(4000,'highpass',1.4,v*.7)],
+50:['Tom aigu',v=>tone(260,160,.25,v)],
+51:['Ride',v=>{hiss(9000,'highpass',.8,v*.35);tone(3100,3050,.5,v*.12,'square')}]
+};
+const map={};Object.keys(kit).forEach(n=>map[n]=+n);
+const btn={};
+[37,39,41,43,45,47,49,51,36,38,40,42,44,46,48,50].forEach(n=>{
+ const b=document.createElement('button');b.textContent=kit[n][0];btn[n]=b;$('pads').append(b);
+ b.onpointerdown=()=>{init();if(learn==='pad'){sel=n;b.classList.add('sel');$('status').textContent='Frappez maintenant le pad du nanoPAD2.'}else hit(n,.8)};
+});
+function hit(n,v){kit[n][1](v);btn[n].classList.add('on');setTimeout(()=>btn[n].classList.remove('on'),90)}
+const scale=[33,36,38,40,43,45,48,50,52,55,57],names=['do','do♯','ré','ré♯','mi','fa','fa♯','sol','sol♯','la','la♯','si'];
+function draw(){$('dot').style.left=x*100+'%';$('dot').style.top=(1-y)*100+'%'}
+function play(midi){
+ const n=midi??scale[Math.min(scale.length-1,Math.floor(x*scale.length))],f=440*2**((n-69)/12),t=ac.currentTime;
+ if(!voice){
+  const o=ac.createOscillator(),s=ac.createOscillator(),q=ac.createBiquadFilter(),g=ac.createGain();
+  o.type=$('wave').value;s.type='sine';o.frequency.value=f;s.frequency.value=f/2;q.Q.value=9;g.gain.value=0;
+  o.connect(q);s.connect(q);q.connect(g).connect(bass);o.start();s.start();g.gain.setTargetAtTime(.5,t,.005);
+  voice={o,s,q,g};
+ }
+ voice.o.frequency.setTargetAtTime(f,t,.02);voice.s.frequency.setTargetAtTime(f/2,t,.02);
+ voice.q.frequency.setTargetAtTime(90*2**(y*5.5),t,.02);
+ $('note').textContent=names[n%12];$('xy').classList.add('on');draw();
+}
+function stop(){
+ if(!voice)return;const {o,s,g}=voice,t=ac.currentTime;voice=null;
+ g.gain.setTargetAtTime(0,t,.04);o.stop(t+.3);s.stop(t+.3);$('xy').classList.remove('on');$('note').textContent='';
+}
+function midi(e){
+ const [st,a,b]=e.data,type=st&0xf0;
+ if(type===0x90&&b>0){
+  if(learn==='pad'&&sel){map[a]=sel;btn[sel].classList.remove('sel');learn=sel=null;$('status').textContent='Pad assigné.';return}
+  if(map[a])hit(map[a],b/127);else play(a);
+ }else if((type===0x80||type===0x90)&&!map[a])stop();
+ else if(type===0xb0){
+  if(learn&&learn!=='pad'){cc[learn]=a;learn=null;$('status').textContent='Contrôle '+a+' assigné.';return}
+  if(a===cc.t){hasTouch=true;b?play():stop();return}
+  if(a===cc.x)x=b/127;else if(a===cc.y)y=b/127;else return;
+  play();
+  if(!hasTouch){clearTimeout(timer);timer=setTimeout(stop,350)}
+ }
+}
+$('start').onclick=async()=>{
+ init();
+ if(!navigator.requestMIDIAccess){$('status').textContent='Ce navigateur ne gère pas le MIDI. Ouvrez le fichier dans Chrome ou Edge.';return}
+ try{
+  const m=await navigator.requestMIDIAccess();
+  const link=()=>{const list=[...m.inputs.values()];list.forEach(i=>i.onmidimessage=midi);$('status').textContent=list.length?'Connecté : '+list.map(i=>i.name).join(', '):'Aucun appareil MIDI. Branchez le nanoPAD2 en USB.'};
+  m.onstatechange=link;link();
+ }catch(e){$('status').textContent='Accès MIDI refusé. Autorisez-le dans les réglages du site, puis réessayez.'}
+};
+$('lp').onclick=()=>{learn='pad';$('status').textContent='Cliquez sur un son à l’écran.'};
+for(const [id,k] of [['lx','x'],['ly','y'],['lt','t']])$(id).onclick=()=>{learn=k;$('status').textContent=k==='t'?'Touchez la surface du nanoPAD2.':'Glissez sur la surface, uniquement en '+(k==='x'?'largeur.':'hauteur.')};
+$('vd').oninput=e=>drum&&(drum.gain.value=e.target.value);
+$('vb').oninput=e=>bass&&(bass.gain.value=e.target.value);
+$('wave').onchange=e=>voice&&(voice.o.type=e.target.value);
+const move=e=>{const r=$('xy').getBoundingClientRect();x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));y=Math.max(0,Math.min(1,1-(e.clientY-r.top)/r.height));play()};
+$('xy').onpointerdown=e=>{init();$('xy').setPointerCapture(e.pointerId);move(e)};
+$('xy').onpointermove=e=>e.buttons&&move(e);
+$('xy').onpointerup=$('xy').onpointercancel=stop;
+addEventListener('blur',stop);
+</script></body></html>
