@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Skank Box pour nanoPAD2</title>
+<style>
+:root{--bg:#f3f5ef;--ink:#14201a;--pad:#fff;--g:#1f7a4d;--y:#f2b705;--r:#c8362b;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10251d;--ink:#eef3ea;--pad:#1b382d;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+.damier{height:28px;background:repeating-conic-gradient(#000 0 25%,#fff 0 50%) 0 0/28px 28px}
+main{max-width:960px;margin:auto;padding:16px}
+h1{font:900 clamp(2.5rem,9vw,5rem)/1 Impact,"Arial Narrow",sans-serif;margin:8px 0}
+.barre{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0}
+button,select{font:inherit;padding:8px 12px;border:2px solid var(--ink);border-radius:6px;background:var(--pad);color:var(--ink);cursor:pointer}
+#grille{display:grid;grid-template-columns:repeat(8,1fr);gap:8px}
+.p{aspect-ratio:1;border-bottom:7px solid var(--g);padding:4px;font-weight:700;font-size:clamp(.65rem,1.8vw,1rem);touch-action:none}
+.p.acc{border-bottom-color:var(--y)}.p.ctl{border-bottom-color:var(--r)}
+.p.on{background:var(--y);color:#000}
+@media(max-width:600px){#grille{grid-template-columns:repeat(4,1fr)}}
+</style></head><body>
+<div class="damier"></div>
+<main>
+<h1>Skank Box</h1>
+<p id="etat">Branche le nanoPAD2 puis clique sur « Démarrer ».</p>
+<div class="barre">
+<button id="go">Démarrer</button>
+<button id="jouer">Lancer le riddim</button>
+<select id="style"><option>One drop</option><option>Rockers</option><option>Steppers</option><option>Ska</option></select>
+<label>Tempo <input id="bpm" type="range" min="60" max="180" value="75"> <output id="bv">75</output></label>
+<button id="learn">Réassigner les pads</button>
+</div>
+<div id="grille"></div>
+<div class="barre">
+<label>Écho dub (axe X) <input id="x" type="range" max="127" value="30"></label>
+<label>Filtre (axe Y) <input id="y" type="range" max="127" value="127"></label>
+</div>
+<p>Sans contrôleur : les deux rangées de touches A à I et Q à K (clavier AZERTY).</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let ac,out,filtre,echo,retour,bruit,timer,pas=0,prochain=0,accord=0,learn=-1;
+const ACC=[["La m",57,3],["Ré m",50,3],["Mi m",52,3],["Sol",55,4],["Do",48,4],["Fa",53,4]];
+const f=n=>440*2**((n-69)/12);
+
+function init(){
+  if(ac){ac.resume();return}
+  ac=new AudioContext();
+  filtre=ac.createBiquadFilter();filtre.type="lowpass";
+  const comp=ac.createDynamicsCompressor();
+  filtre.connect(comp).connect(ac.destination);
+  out=ac.createGain();out.gain.value=.6;out.connect(filtre);
+  echo=ac.createDelay(2);retour=ac.createGain();
+  echo.connect(retour).connect(echo);echo.connect(filtre);
+  bruit=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);
+  const d=bruit.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+  reglages();
+}
+function reglages(){
+  $("bv").value=$("bpm").value;
+  if(!ac)return;
+  echo.delayTime.value=45/$("bpm").value; // croche pointée
+  retour.gain.value=$("x").value/127*.75;
+  filtre.frequency.value=150*2**($("y").value/127*7);
+}
+function env(t,vol,dur,dub){
+  const g=ac.createGain();
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  g.connect(out);if(dub)g.connect(echo);return g;
+}
+function osc(type,freq,t,vol,dur,dub,fin){
+  const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(freq,t);
+  if(fin)o.frequency.exponentialRampToValueAtTime(fin,t+dur);
+  o.connect(env(t,vol,dur,dub));o.start(t);o.stop(t+dur);
+}
+function souffle(t,hp,vol,dur,dub){
+  const s=ac.createBufferSource(),h=ac.createBiquadFilter();
+  s.buffer=bruit;h.type="highpass";h.frequency.value=hp;
+  s.connect(h).connect(env(t,vol,dur,dub));s.start(t);s.stop(t+dur);
+}
+const kick=(t,v)=>osc("sine",140,t,v,.3,0,45);
+const rim=(t,v)=>{osc("triangle",1700,t,v*.6,.05,1);souffle(t,3000,v*.4,.04,1)};
+const snare=(t,v)=>{souffle(t,1500,v*.7,.18);osc("triangle",190,t,v*.5,.12)};
+const hat=(t,v)=>souffle(t,7000,v*.35,.05);
+const ouvert=(t,v)=>souffle(t,7000,v*.35,.35);
+const timbale=(t,v)=>{osc("triangle",420,t,v*.7,.3,1,300);souffle(t,4000,v*.3,.1,1)};
+function sirene(t,v){for(let i=0;i<4;i++)osc("square",500,t+i*.18,v*.15,.18,1,1100)}
+function cuivres(t,v){const [,n,tc]=ACC[accord];[0,tc,7,12].forEach(i=>osc("sawtooth",f(n+12+i),t,v*.13,.35,1))}
+function skank(t,v,i=accord){const [,n,tc]=ACC[i];[12,12+tc,19,24].forEach(x=>osc("sawtooth",f(n+x),t,v*.11,.11,1))}
+const basse=(t,n,d)=>{osc("sine",f(n),t,.8,d);osc("triangle",f(n),t,.25,d)};
+
+function sequence(s,t){
+  const st=$("style").value,[,n,tc]=ACC[accord],r=n>52?n-24:n-12,d=60/$("bpm").value;
+  const dans=(...a)=>a.includes(s);
+  if(st==="Ska"){
+    if(dans(0,8))kick(t,.9);if(dans(4,12))snare(t,.8);
+    if(s%4===2){hat(t,.8);skank(t,.9)}
+    if(s%4===0)basse(t,r+[0,tc,7,9][s/4],d*.9);
+  }else{
+    if(st==="Steppers"?s%4===0:st==="Rockers"?dans(0,8):s===8)kick(t,.9);
+    if(st==="Rockers"?dans(4,12):s===8)rim(t,.9);
+    if(s%2===0)hat(t,s%4?.5:.8);
+    if(dans(4,12))skank(t,.9);
+    const ligne={0:0,3:0,6:7,10:tc,12:5,14:7};
+    if(s in ligne)basse(t,r+ligne[s],d*.55);
+  }
+}
+function boucle(){
+  while(prochain<ac.currentTime+.12){
+    sequence(pas,prochain);
+    prochain+=15/$("bpm").value;pas=(pas+1)%16;
+  }
+}
+function riddim(){
+  init();
+  if(timer){clearInterval(timer);timer=0}
+  else{pas=0;prochain=ac.currentTime+.05;timer=setInterval(boucle,25)}
+  $("jouer").textContent=timer?"Arrêter le riddim":"Lancer le riddim";
+}
+function styleSuivant(){const s=$("style");s.selectedIndex=(s.selectedIndex+1)%4;choixStyle()}
+function choixStyle(){$("bpm").value={"Ska":140,"Steppers":80}[$("style").value]||75;reglages()}
+
+// Rangée haute (0-7), puis rangée basse (8-15), comme sur le nanoPAD2
+const PADS=[...ACC.map((a,i)=>({nom:a[0],type:"acc",j:(t,v)=>{accord=i;skank(t,v,i)}})),
+ {nom:"Riddim",type:"ctl",j:riddim},{nom:"Style",type:"ctl",j:styleSuivant},
+ ...[["Kick",kick],["Rimshot",rim],["Caisse",snare],["Charley",hat],["Ouvert",ouvert],["Timbale",timbale],["Sirène",sirene],["Cuivres",cuivres]].map(([nom,j])=>({nom,j}))];
+const DEFAUT=[37,39,41,43,45,47,49,51,36,38,40,42,44,46,48,50];
+let notes=[...DEFAUT];
+try{notes=JSON.parse(localStorage.skankNotes)||notes}catch(e){}
+const touches=["KeyQ","KeyW","KeyE","KeyR","KeyT","KeyY","KeyU","KeyI","KeyA","KeyS","KeyD","KeyF","KeyG","KeyH","KeyJ","KeyK"];
+function frappe(i,v=.9){
+  init();PADS[i].j(ac.currentTime,v);
+  const b=$("grille").children[i];b.classList.add("on");setTimeout(()=>b.classList.remove("on"),120);
+}
+PADS.forEach((p,i)=>{
+  const b=document.createElement("button");b.className="p "+(p.type||"");b.textContent=p.nom;
+  b.onpointerdown=()=>frappe(i);
+  b.onkeydown=e=>{if(!e.repeat&&(e.key==="Enter"||e.key===" ")){e.preventDefault();frappe(i)}};
+  $("grille").append(b);
+});
+addEventListener("keydown",e=>{const i=touches.indexOf(e.code);if(i>=0&&!e.repeat&&!e.ctrlKey&&!e.metaKey)frappe(i)});
+
+function midi(e){
+  const [s,a,b]=e.data,type=s&0xf0;
+  if(type===0x90&&b){
+    if(learn>=0){
+      notes[learn++]=a;
+      if(learn<16)$("etat").textContent="Frappe le pad pour : "+PADS[learn].nom;
+      else{learn=-1;try{localStorage.skankNotes=JSON.stringify(notes)}catch(e){}$("etat").textContent="Pads enregistrés."}
+      return;
+    }
+    const i=notes.indexOf(a);
+    if(i>=0)frappe(i,.3+b/127*.7);
+    else $("etat").textContent="Note "+a+" non assignée : utilise « Réassigner les pads ».";
+  }
+  if(type===0xb0&&(a===1||a===2)){$(a===1?"x":"y").value=b;reglages()}
+}
+$("go").onclick=async()=>{
+  init();
+  if(!navigator.requestMIDIAccess){$("etat").textContent="Ce navigateur ne gère pas le MIDI : ouvre le fichier avec Chrome ou Edge.";return}
+  try{
+    const m=await navigator.requestMIDIAccess();
+    const brancher=()=>{
+      const l=[...m.inputs.values()];l.forEach(p=>p.onmidimessage=midi);
+      $("etat").textContent=l.length?"Connecté : "+l.map(p=>p.name).join(", "):"Aucun appareil MIDI détecté. Branche le nanoPAD2.";
+    };
+    m.onstatechange=brancher;brancher();
+  }catch(e){$("etat").textContent="Accès MIDI refusé. Autorise-le dans les réglages du site, puis réessaie."}
+};
+$("jouer").onclick=riddim;
+$("style").onchange=choixStyle;
+["bpm","x","y"].forEach(id=>$(id).oninput=reglages);
+$("learn").onclick=()=>{learn=0;$("etat").textContent="Frappe le pad pour : "+PADS[0].nom};
+</script></body></html>
