@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pupitre d’artificier nanoKONTROL2</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#070b1f;color:#e8e4d8;font:13px "Trebuchet MS",sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+header{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;gap:12px;padding:10px 14px}
+h1{font:italic 20px Georgia,serif}
+#rack{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(8,1fr);background:#151a30e6;border-top:3px solid #b5472f}
+.c{text-align:center;padding:6px 2px;border-right:1px solid #ffffff18}
+button{font:inherit;color:inherit;background:#252c4a;border:1px solid #59628a;border-radius:3px;padding:3px 6px;cursor:pointer;width:90%;margin-top:3px}
+button.on{background:#ffb627;color:#151a30}
+button:focus-visible{outline:2px solid #fff}
+.bar{height:4px;margin:4px 8px;background:#333b5c}.bar i{display:block;height:100%;background:#ffb627}
+#start{position:fixed;inset:0;display:grid;place-content:center;text-align:center;gap:14px;background:#070b1ff2;z-index:2;padding:20px}
+#start button{font-size:18px;padding:12px}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<header><h1>Pupitre d’artificier</h1><div id="st" aria-live="polite">MIDI en attente</div></header>
+<div id="rack"></div>
+<div id="start">
+<h1>Branchez le nanoKONTROL2, puis allumez la mèche</h1>
+<p>Fader poussé : tir. Potentiomètre : taille. M : tir auto. S : forme. R : couleur.<br>
+Lecture : musique. Stop : tout arrêter. Rec : bouquet final. Cycle : spectacle en rythme.<br>
+◀◀ ▶▶ : vent. Piste ◀ ▶ : ambiance. Set : éclair. Marqueur ◀ : ralenti. Marqueur ▶ : longues traînées.<br>
+Sans contrôleur : touches 1 à 8, Maj+chiffre (auto), Espace (bouquet), P (musique), clic dans le ciel.</p>
+<button id="go">Allumer la mèche</button>
+</div>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),g=cv.getContext('2d'),R=Math.random;
+const COL=['#ff4d5a','#ffb627','#fff1a8','#5cff9d','#4fd8ff','#6f7bff','#d46bff','#ffffff'];
+const SHAPES=['Sphère','Anneau','Saule','Cœur','Crépitant'];
+const ch=[...Array(8)].map((_,i)=>({size:.5,auto:false,shape:i%5,col:i,armed:true,next:0,level:0}));
+let W,H,rockets=[],parts=[],wind=0,slow=false,long=false,flash=0,show=false,music=false,out=null;
+
+function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight}
+onresize=resize;resize();
+const stars=[...Array(120)].map(()=>[R(),R()*.7,R()]);
+
+/* Son */
+let ac,master,noise;
+function initAudio(){
+ ac=new AudioContext();
+ master=ac.createDynamicsCompressor();master.connect(ac.destination);
+ noise=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate);
+ const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=R()*2-1;
+}
+function env(src,t,vol,dur,node){
+ const a=ac.createGain();a.gain.setValueAtTime(vol,t);a.gain.exponentialRampToValueAtTime(.001,t+dur);
+ src.connect(node||a);if(node)node.connect(a);a.connect(master);src.start(t);src.stop(t+dur);
+}
+function tone(f,t,dur,vol,type='triangle',f2){
+ const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);
+ if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+dur);env(o,t,vol,dur);
+}
+function burst(t,freq,vol,dur,type='lowpass'){
+ const s=ac.createBufferSource(),f=ac.createBiquadFilter();s.buffer=noise;f.type=type;f.frequency.value=freq;env(s,t,vol,dur,f);
+}
+function boom(size,crackle){
+ const t=ac.currentTime;
+ burst(t,900-size*600,.4+size*.6,.6+size);
+ tone(110-size*50,t,.5+size*.5,.5,'sine',30);
+ if(crackle)for(let i=0;i<40;i++)burst(t+.2+R()*1.2,3000,.15,.03,'highpass');
+}
+
+/* Bande son originale, générée en direct */
+const MOODS=[{n:'fête',bpm:112,root:220},{n:'nocturne',bpm:82,root:196},{n:'galop',bpm:138,root:247}];
+const CHORDS=[[0,3,7],[-4,0,3],[-9,-5,-2],[-2,2,5]];
+let mood=0,step=0,nextT=0;
+setInterval(()=>{
+ if(!ac||(!music&&!show))return;
+ const m=MOODS[mood],d=30/m.bpm;
+ if(nextT<ac.currentTime)nextT=ac.currentTime+.05;
+ while(nextT<ac.currentTime+.15){
+  const c=CHORDS[(step>>3)%4],f=n=>m.root*2**(n/12);
+  if(music){
+   tone(f(c[[0,1,2,1][step%4]]+12),nextT,d*1.5,.08);
+   if(step%8==0)c.forEach(n=>tone(f(n),nextT,d*8,.04,'sawtooth'));
+   if(step%2==0)tone(f(c[0]-24),nextT,d,.16);
+   if(step%4==0)tone(120,nextT,.15,.3,'sine',40);
+   if(step%4==2)burst(nextT,5000,.08,.08,'highpass');
+  }
+  if(show&&step%(step%64>47?1:4)==0)launch(R()*8|0,.2+R()*.7);
+  step++;nextT+=d;
+ }
+},40);
+
+/* Feux */
+function launch(i,size=ch[i].size,x){
+ if(!ac||rockets.length>60)return;
+ const c=ch[i];x??=W*(i+.5)/8;
+ rockets.push({x,y:H-150,vx:(R()-.5)*1.2,ty:H*(.15+R()*.25),size,shape:c.shape,col:COL[c.col]});
+ tone(400,ac.currentTime,.7,.04,'sine',1400);c.level=1;
+}
+function explode(r){
+ const n=70+r.size*230|0,sp=2+r.size*6,willow=r.shape==2;
+ for(let k=0;k<n&&parts.length<7000;k++){
+  const a=k/n*Math.PI*2;let v=sp*Math.sqrt(R()),vx=Math.cos(a)*v,vy=Math.sin(a)*v;
+  if(r.shape==1){vx=Math.cos(a)*sp;vy=Math.sin(a)*sp*.45}
+  if(r.shape==3){vx=sp*Math.sin(a)**3;vy=-sp*(13*Math.cos(a)-5*Math.cos(2*a)-2*Math.cos(3*a)-Math.cos(4*a))/16}
+  parts.push({x:r.x,y:r.y,vx,vy,life:1,d:(willow?.005:.011)+R()*.006,gr:willow?.06:.03,col:willow&&R()<.5?'#ffcf6b':r.col,tw:r.shape==4});
+ }
+ flash=Math.max(flash,r.size*.18);boom(r.size,r.shape==4);
+}
+function frame(now){
+ const k=slow?.3:1;
+ g.globalCompositeOperation='source-over';
+ g.fillStyle=`rgba(7,11,31,${long?.07:.22})`;g.fillRect(0,0,W,H);
+ g.fillStyle='#fff';stars.forEach(s=>{g.globalAlpha=s[2]*.5;g.fillRect(s[0]*W,s[1]*H,1,1)});g.globalAlpha=1;
+ g.globalCompositeOperation='lighter';
+ rockets=rockets.filter(r=>{
+  r.y-=(4+(r.y-r.ty)*.02)*k;r.x+=(r.vx+wind*.3)*k;
+  g.fillStyle='#ffe2a0';g.fillRect(r.x,r.y,3,6);
+  if(r.y<=r.ty+4){explode(r);return false}return true;
+ });
+ parts=parts.filter(p=>{
+  p.vx*=1-.02*k;p.vy=p.vy*(1-.02*k)+p.gr*k;p.x+=(p.vx+wind*.5)*k;p.y+=p.vy*k;p.life-=p.d*k;
+  if(p.life<=0)return false;
+  if(!p.tw||R()<.5){g.globalAlpha=p.life;g.fillStyle=p.col;g.fillRect(p.x,p.y,2.5,2.5)}
+  return true;
+ });
+ g.globalAlpha=1;
+ if(flash>.01){g.fillStyle=`rgba(190,200,255,${flash})`;g.fillRect(0,0,W,H);flash*=.8}
+ g.globalCompositeOperation='source-over';
+ g.fillStyle='#02030a';
+ for(let x=0,i=0;x<W;x+=46,i++){const h=150+(i*37%41);g.fillRect(x,H-h,44,h);g.beginPath();g.moveTo(x,H-h);g.lineTo(x+22,H-h-18);g.lineTo(x+44,H-h);g.fill()}
+ ch.forEach((c,i)=>{
+  if(c.auto&&now>c.next){launch(i);c.next=now+(700+R()*1300)/k}
+  c.level*=.94;$('l'+i).style.width=c.level*100+'%';
+ });
+ requestAnimationFrame(frame);
+}
+
+/* Interface et commandes */
+function led(cc,on){out?.send([0xB0,cc,on?127:0])}
+function draw(){
+ ch.forEach((c,i)=>{
+  $('s'+i).textContent=SHAPES[c.shape];$('r'+i).style.background=COL[c.col];
+  $('z'+i).textContent='Taille '+Math.round(c.size*100);
+  $('m'+i).classList.toggle('on',c.auto);led(48+i,c.auto);
+ });
+ led(41,music);led(46,show);
+ $('st').textContent=`Ambiance ${MOODS[mood].n}, vent ${wind}${slow?', ralenti':''}${long?', longues traînées':''}${out?'':' (voyants indisponibles)'}`;
+}
+$('rack').innerHTML=ch.map((_,i)=>`<div class="c"><div id="z${i}"></div><div class="bar"><i id="l${i}"></i></div><button id="s${i}"></button><button id="r${i}" aria-label="Couleur ${i+1}">&nbsp;</button><button id="m${i}">Auto</button><button id="f${i}">Tir ${i+1}</button></div>`).join('');
+
+const act={
+ auto:i=>{ch[i].auto=!ch[i].auto;ch[i].next=0},
+ shape:i=>ch[i].shape=(ch[i].shape+1)%5,
+ color:i=>ch[i].col=(ch[i].col+1)%8,
+ 41:()=>music=!music,
+ 42:()=>{music=show=false;ch.forEach(c=>c.auto=false);rockets=[];parts=[]},
+ 43:()=>wind=Math.max(-5,wind-1),
+ 44:()=>wind=Math.min(5,wind+1),
+ 45:()=>{for(let n=0;n<32;n++)setTimeout(()=>launch(n%8,.4+R()*.6,R()*W),n*110)},
+ 46:()=>show=!show,
+ 58:()=>mood=(mood+2)%3,
+ 59:()=>mood=(mood+1)%3,
+ 60:()=>{flash=.9;boom(1,true)},
+ 61:()=>slow=!slow,
+ 62:()=>long=!long
+};
+ch.forEach((c,i)=>{
+ $('m'+i).onclick=()=>{act.auto(i);draw()};
+ $('s'+i).onclick=()=>{act.shape(i);draw()};
+ $('r'+i).onclick=()=>{act.color(i);draw()};
+ $('f'+i).onclick=()=>launch(i);
+});
+cv.onclick=e=>launch(e.clientX*8/W|0,undefined,e.clientX);
+onkeydown=e=>{
+ const n=/^Digit([1-8])$/.exec(e.code);
+ if(n){e.shiftKey?act.auto(n[1]-1):launch(n[1]-1)}
+ else if(e.code=='Space'){e.preventDefault();act[45]()}
+ else if(e.code=='KeyP')act[41]();
+ draw();
+};
+
+/* Réglages CC d’usine du nanoKONTROL2 (mode CC) */
+function midi(e){
+ const [s,cc,v]=e.data;
+ if((s&0xF0)!=0xB0)return;
+ const i=cc%8;
+ if(cc<8){const c=ch[i];if(c.armed&&v>=64){launch(i);c.armed=false}else if(v<20)c.armed=true}
+ else if(cc>=16&&cc<24)ch[i].size=v/127;
+ else if(v>0){
+  if(cc>=32&&cc<40)act.shape(i);
+  else if(cc>=48&&cc<56)act.auto(i);
+  else if(cc>=64&&cc<72)act.color(i);
+  else act[cc]?.();
+ }
+ draw();
+}
+async function initMidi(){
+ try{
+  const a=await navigator.requestMIDIAccess();
+  const connect=()=>{
+   const ins=[...a.inputs.values()],nano=ins.filter(p=>/nanokontrol/i.test(p.name));
+   ins.forEach(p=>p.onmidimessage=null);(nano.length?nano:ins).forEach(p=>p.onmidimessage=midi);
+   out=[...a.outputs.values()].find(p=>/nanokontrol/i.test(p.name))||null;
+   draw();
+   if(!ins.length)$('st').textContent='Aucun contrôleur détecté : branchez-le en USB';
+  };
+  a.onstatechange=e=>{if(e.port.state)connect()};connect();
+ }catch(e){$('st').textContent='MIDI indisponible : ouvrez le fichier dans Chrome ou Edge et autorisez le MIDI'}
+}
+$('go').onclick=()=>{initAudio();ac.resume();music=true;$('start').remove();draw();initMidi()};
+draw();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
